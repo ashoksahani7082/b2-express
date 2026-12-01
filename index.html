@@ -10,7 +10,7 @@
 <!-- Meta Pixel: approved pixel selected from URL -->
 <script>
 (function(){
-  var allowedPixels=['2513832369109529','2219166002334917'];
+  var allowedPixels=['2219166002334917'];
   var requestedPixel=new URLSearchParams(location.search).get('pixel_id');
   var selectedPixel=allowedPixels.includes(requestedPixel)?requestedPixel:allowedPixels[0];
   window.B2_SELECTED_PIXEL_ID=selectedPixel;

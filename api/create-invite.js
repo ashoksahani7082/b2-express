@@ -32,9 +32,9 @@ export default async function handler(req, res) {
 
     const clickId = crypto.randomUUID().replaceAll("-", "");
     const linkName = `b2express_${clickId.slice(0, 24)}`;
-    const allowedPixels = ["4971870359706812"];
+    const allowedPixels = ["1482949020009380"];
     const requestedPixel = clean(body.pixel_id, 30);
-    const selectedPixel = allowedPixels.includes(requestedPixel) ? requestedPixel : "4971870359706812";
+    const selectedPixel = allowedPixels.includes(requestedPixel) ? requestedPixel : "1482949020009380";
     const attribution = {
       click_id: clickId,
       pixel_id: selectedPixel,

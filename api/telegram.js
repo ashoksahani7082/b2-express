@@ -56,34 +56,29 @@ async function sendMetaSubscribe(attribution, eventTime, eventId, telegramUserId
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
 
-  const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
-  const receivedSecret = req.headers["x-telegram-bot-api-secret-token"];
-  if (!expectedSecret || receivedSecret !== expectedSecret) {
-    return res.status(401).json({ ok: false, error: "Unauthorized webhook" });
-  }
-
   try {
-    const update = req.body || {};
-    if (update.chat_join_request) {
+    const update = req.body;
+    if (update?.chat_join_request) {
       const request = update.chat_join_request;
       const inviteLink = request.invite_link?.invite_link || null;
-      const userId = request.from?.id;
-      const chatId = request.chat?.id;
       let attribution = null;
 
       if (inviteLink) {
-        const raw = await redisCommand(["GET", `invite:${inviteLink}`]);
-        if (raw) {
-          try { attribution = JSON.parse(raw); } catch { attribution = null; }
+        try {
+          const raw = await redisCommand(["GET", `invite:${inviteLink}`]);
+          if (raw) {
+            try { attribution = JSON.parse(raw); } catch { attribution = null; }
+          }
+        } catch (lookupError) {
+          console.error("Redis attribution lookup failed:", lookupError.message);
         }
       }
 
-      const requestTime = request.date || Math.floor(Date.now() / 1000);
       const subscriber = {
-        telegram_user_id: userId || null,
+        telegram_user_id: request.from?.id || null,
         telegram_username: request.from?.username || null,
-        chat_id: chatId || null,
-        join_request_at: new Date(requestTime * 1000).toISOString(),
+        chat_id: request.chat?.id || null,
+        join_request_at: request.date ? new Date(request.date * 1000).toISOString() : new Date().toISOString(),
         invite_link: inviteLink,
         source: attribution?.source || null,
         campaign: attribution?.campaign || null,
@@ -96,46 +91,33 @@ export default async function handler(req, res) {
         fbc: attribution?.fbc || null
       };
 
-      if (userId && chatId && attribution) {
-        await redisCommand([
-          "SET", `pending_user:${chatId}:${userId}`, JSON.stringify(attribution),
-          "EX", 60 * 60 * 24 * 8
-        ]);
+      const recordId = `${Date.now()}_${request.from?.id || "unknown"}`;
+      try {
+        await redisCommand(["SET", `subscriber:${recordId}`, JSON.stringify(subscriber), "EX", 60 * 60 * 24 * 90]);
+      } catch (saveError) {
+        console.error("Telegram join request Redis save failed:", saveError.message);
       }
 
-      if (userId && chatId) {
-        await redisCommand([
-          "SET", `subscriber:pending:${chatId}:${userId}`,
-          JSON.stringify(subscriber), "EX", 60 * 60 * 24 * 90
-        ]);
-
-        // One stable event ID per Telegram join request: webhook retries
-        // deduplicate, while a genuinely new request can send a new event.
-        const eventId = `subscribe_${chatId}_${userId}_${requestTime}`;
-        const lockKey = `capi_event:${eventId}`;
-        const lock = await redisCommand(["SET", lockKey, "processing", "NX", "EX", 180]);
-
-        if (lock === "OK") {
-          try {
-            const metaResult = await sendMetaSubscribe(attribution, requestTime, eventId, userId);
-            await redisCommand(["SET", lockKey, "sent", "EX", 60 * 60 * 24 * 90]);
-            console.log("Meta CAPI Subscribe sent on join request", {
-              event_id: eventId,
-              click_id: attribution?.click_id || null,
-              events_received: metaResult.events_received ?? null,
-              matched_by_click_id: Boolean(attribution?.click_id)
-            });
-          } catch (metaError) {
-            await redisCommand(["DEL", lockKey]);
-            console.error("Meta CAPI Subscribe failed on join request:", metaError.message);
-            return res.status(502).json({ ok: false, error: "Meta CAPI delivery failed" });
-          }
-        } else {
-          console.log("Meta CAPI Subscribe duplicate/in-progress ignored", { event_id: eventId });
+      // Match the Kundan flow: send Subscribe only when this join request
+      // can be linked to a landing-page click via the saved attribution record.
+      if (attribution?.click_id) {
+        const eventId = `subscriber_${attribution.click_id}`;
+        try {
+          const metaResult = await sendMetaSubscribe(attribution, request.date || Math.floor(Date.now() / 1000), eventId, request.from?.id);
+          console.log("Meta CAPI Subscribe sent", {
+            event_id: eventId,
+            click_id: attribution.click_id,
+            events_received: metaResult.events_received ?? null,
+            matched_by_click_id: true
+          });
+        } catch (metaError) {
+          console.error("Meta CAPI Subscribe failed:", metaError.message);
         }
       } else {
-        console.error("Cannot send Subscribe: Telegram user/chat ID missing", {
-          has_user_id: Boolean(userId), has_chat_id: Boolean(chatId)
+        console.log("Meta CAPI Subscribe skipped: no click attribution found", {
+          chat_id: request.chat?.id || null,
+          user_id: request.from?.id || null,
+          invite_link_present: Boolean(inviteLink)
         });
       }
 
